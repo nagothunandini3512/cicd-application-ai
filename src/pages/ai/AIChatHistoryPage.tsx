@@ -1,0 +1,194 @@
+import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { History, MessageSquare, Search, Sparkles, Trash2 } from 'lucide-react';
+import { Layout } from '../../components/Layout';
+import { SafeMarkdown } from '../../components/ai/SafeMarkdown';
+import { aiService } from '../../services/aiService';
+import { useAI } from '../../context/AIContext';
+import { AIAnalysisRecord } from '../../types/ai';
+
+export const AIChatHistoryPage: React.FC = () => {
+  const navigate = useNavigate();
+  const { conversations, refreshConversations, setActiveConversationId } = useAI();
+
+  const [tab, setTab] = useState<'conversations' | 'analyses'>('conversations');
+  const [search, setSearch] = useState('');
+  const [analyses, setAnalyses] = useState<AIAnalysisRecord[]>([]);
+  const [selectedAnalysis, setSelectedAnalysis] = useState<AIAnalysisRecord | null>(null);
+
+  useEffect(() => {
+    refreshConversations(search);
+  }, [search, refreshConversations]);
+
+  useEffect(() => {
+    aiService
+      .listAnalyses()
+      .then((res) => setAnalyses(res.analyses || []))
+      .catch(() => {});
+  }, []);
+
+  return (
+    <Layout
+      breadcrumbs={[{ label: 'AI Copilot', to: '/ai/chat' }, { label: 'Chat & Analysis History' }]}
+    >
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-lg font-bold text-white flex items-center gap-2">
+              <History className="w-5 h-5 text-[#38C6F4]" />
+              AI Conversations & Analysis History
+            </h1>
+            <p className="text-xs text-[#8C96AA] mt-0.5">
+              Resume past AI Copilot threads or review stored build, SonarQube, Trivy, Nexus, Harbor, and ArgoCD analyses.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setTab('conversations')}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                tab === 'conversations'
+                  ? 'bg-[#0278D5] text-white'
+                  : 'bg-[#141925] text-[#9BA5BA] border border-[#252D40]'
+              }`}
+            >
+              Chat Conversations ({conversations.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('analyses')}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                tab === 'analyses'
+                  ? 'bg-[#0278D5] text-white'
+                  : 'bg-[#141925] text-[#9BA5BA] border border-[#252D40]'
+              }`}
+            >
+              Saved AI Analyses ({analyses.length})
+            </button>
+          </div>
+
+          <div className="relative w-64">
+            <Search className="w-3.5 h-3.5 text-[#6E7A94] absolute left-2.5 top-2.5" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search history..."
+              className="w-full pl-8 pr-3 py-1.5 rounded-md bg-[#141925] border border-[#252D40] text-xs text-white"
+            />
+          </div>
+        </div>
+
+        {tab === 'conversations' ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {conversations.length === 0 ? (
+              <div className="col-span-full p-8 text-center rounded-xl border border-[#1E2536] bg-[#10141E] text-xs text-[#7B859C]">
+                No AI conversations recorded yet.
+              </div>
+            ) : (
+              conversations.map((c) => (
+                <div
+                  key={c.id}
+                  className="rounded-xl border border-[#1E2536] bg-[#10141E] p-4 flex flex-col justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-xs font-bold text-white line-clamp-2">{c.title}</h3>
+                      <span className="px-2 py-0.5 rounded bg-[#182032] text-[10px] font-mono text-[#38C6F4] shrink-0">
+                        {c.mode}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[#7B859C] mt-1">
+                      Updated {new Date(c.updated_at).toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between pt-2 border-t border-[#1C2233]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveConversationId(c.id);
+                        navigate('/ai/chat');
+                      }}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#38C6F4] hover:underline cursor-pointer"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>Open in Chat</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await aiService.deleteConversation(c.id);
+                        refreshConversations(search);
+                      }}
+                      className="p-1 rounded text-[#8C96AA] hover:text-rose-300 cursor-pointer"
+                      title="Delete conversation"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-5 space-y-2">
+              {analyses.length === 0 ? (
+                <div className="p-8 text-center rounded-xl border border-[#1E2536] bg-[#10141E] text-xs text-[#7B859C]">
+                  No AI analyses saved yet.
+                </div>
+              ) : (
+                analyses.map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => setSelectedAnalysis(a)}
+                    className={`w-full text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
+                      selectedAnalysis?.id === a.id
+                        ? 'border-[#00ADE4] bg-[#00ADE4]/10'
+                        : 'border-[#1E2536] bg-[#10141E] hover:border-[#2C364F]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-white uppercase">{a.analysis_type}</span>
+                      <span className="text-[10px] text-[#7B859C]">
+                        {new Date(a.created_at).toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[#9BA5BA] mt-1 line-clamp-2">{a.summary}</div>
+                  </button>
+                ))
+              )}
+            </div>
+
+            <div className="lg:col-span-7">
+              {selectedAnalysis ? (
+                <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-5 space-y-3">
+                  <div className="flex items-center justify-between border-b border-[#1E2536] pb-2">
+                    <span className="text-sm font-bold text-white flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-[#38C6F4]" />
+                      {selectedAnalysis.analysis_type.toUpperCase()} Analysis
+                    </span>
+                    <span className="text-[11px] font-mono text-[#8C96AA]">
+                      {selectedAnalysis.total_tokens} tok ({selectedAnalysis.usage_source})
+                    </span>
+                  </div>
+                  <SafeMarkdown
+                    content={selectedAnalysis.result?.markdown || selectedAnalysis.summary}
+                  />
+                </div>
+              ) : (
+                <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-10 text-center text-xs text-[#7B859C]">
+                  Select an analysis record on the left to inspect its full AI output and sources.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </Layout>
+  );
+};
