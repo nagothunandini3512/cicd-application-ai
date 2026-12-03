@@ -336,7 +336,7 @@ export function registerAiRoutes(app: Express, deps: AiDeps): void {
           latency_ms: latency,
           queue_depth: globalInFlight,
           max_concurrent_requests: cfg.maxConcurrent,
-          detail: `vLLM /models returned HTTP ${resp.status}`,
+          detail: `AI engine health check returned HTTP ${resp.status}`,
         };
       }
       const body: any = await resp.json();
@@ -355,7 +355,7 @@ export function registerAiRoutes(app: Express, deps: AiDeps): void {
         latency_ms: latency,
         queue_depth: globalInFlight,
         max_concurrent_requests: cfg.maxConcurrent,
-        detail: active ? `Connected to vLLM serving ${active}` : 'No served models reported by vLLM.',
+        detail: active ? 'AI Copilot engine is connected and ready.' : 'No active AI models reported.',
       };
     } catch (err: any) {
       return {
@@ -368,7 +368,7 @@ export function registerAiRoutes(app: Express, deps: AiDeps): void {
         latency_ms: Date.now() - t0,
         queue_depth: globalInFlight,
         max_concurrent_requests: cfg.maxConcurrent,
-        detail: `Unable to reach vLLM endpoint: ${err?.message || 'Connection error'}`,
+        detail: `Unable to reach AI engine: ${err?.message || 'Connection error'}`,
       };
     }
   }
@@ -376,7 +376,7 @@ export function registerAiRoutes(app: Express, deps: AiDeps): void {
   async function callVllmComplete(messages: Array<{ role: string; content: string }>, temperature?: number) {
     const cfg = getAiConfig();
     if (!cfg.enabled) throw new HttpError(503, 'AI Copilot is disabled.');
-    if (!cfg.baseUrl) throw new HttpError(503, 'AI_BASE_URL is not configured. Configure your vLLM endpoint.');
+    if (!cfg.baseUrl) throw new HttpError(503, 'AI_BASE_URL is not configured. Configure your AI inference endpoint.');
     const health = await checkVllmHealth();
     const modelName = health.active_model || cfg.model;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -398,7 +398,7 @@ export function registerAiRoutes(app: Express, deps: AiDeps): void {
       });
       if (!resp.ok) {
         const txt = await resp.text();
-        throw new HttpError(502, `vLLM error (HTTP ${resp.status}): ${txt.slice(0, 250)}`);
+        throw new HttpError(502, `AI inference error (HTTP ${resp.status}): ${txt.slice(0, 250)}`);
       }
       const data: any = await resp.json();
       const content = data?.choices?.[0]?.message?.content || '';
@@ -729,7 +729,7 @@ export function registerAiRoutes(app: Express, deps: AiDeps): void {
         type: 'error',
         code: 'ai_unconfigured',
         status: 'AI Temporarily Unavailable',
-        detail: 'AI_BASE_URL is not configured. Set AI_BASE_URL to your vLLM Qwen server URL (e.g. http://<VLLM_SERVER_IP>:8000/v1).',
+        detail: 'AI_BASE_URL is not configured. Configure your AI inference endpoint first.',
       });
       res.end();
       return;
@@ -749,7 +749,7 @@ export function registerAiRoutes(app: Express, deps: AiDeps): void {
     const t0 = Date.now();
     sendEvent({ type: 'status', status: 'Waiting in Queue', request_id: reqId });
     sendEvent({ type: 'status', status: 'Generating Response', request_id: reqId, model: cfg.model });
-    sendEvent({ type: 'progress', source: 'qwen', message: 'Analyzing with Qwen' });
+    sendEvent({ type: 'progress', source: 'ai', message: 'Analyzing with AI Copilot' });
 
     const chunks: string[] = [];
     let finalModel = cfg.model;
@@ -771,7 +771,7 @@ export function registerAiRoutes(app: Express, deps: AiDeps): void {
 
       if (!upstream.ok || !upstream.body) {
         const errTxt = await upstream.text();
-        sendEvent({ type: 'error', code: `vllm_${upstream.status}`, status: 'AI Temporarily Unavailable', detail: `vLLM error: ${errTxt.slice(0, 200)}` });
+        sendEvent({ type: 'error', code: `ai_http_${upstream.status}`, status: 'AI Temporarily Unavailable', detail: `AI inference error: ${errTxt.slice(0, 200)}` });
         res.end();
         return;
       }
@@ -822,7 +822,7 @@ export function registerAiRoutes(app: Express, deps: AiDeps): void {
         sendEvent({ type: 'cancelled', request_id: reqId, status: 'Request Cancelled', content: partial });
       } else {
         recordUsage({ subId, userId, feature: 'ai_chat', modelName: finalModel, success: false, errorCode: 'stream_error', latencyMs: Date.now() - t0, requestId: reqId });
-        sendEvent({ type: 'error', code: 'vllm_unreachable', status: 'AI Temporarily Unavailable', detail: `vLLM inference failed: ${err?.message || 'Connection error'}` });
+        sendEvent({ type: 'error', code: 'ai_unreachable', status: 'AI Temporarily Unavailable', detail: `AI inference failed: ${err?.message || 'Connection error'}` });
       }
     } finally {
       activeControllers.delete(reqId);

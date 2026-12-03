@@ -650,7 +650,7 @@ export const CreatePipelineWizard: React.FC = () => {
                     Create Pipeline with AI
                   </h3>
                   <p className="text-xs text-[#8C96AA] mt-1 leading-relaxed">
-                    Describe your CI/CD workflow in plain English, inspect the target Git repository automatically, review &amp; refine stages with Qwen2.5-Coder, and preview the Jenkinsfile before creating.
+                    Describe your CI/CD workflow in plain English, inspect the target Git repository automatically, review &amp; refine stages with AI Copilot, and preview the Jenkinsfile before creating.
                   </p>
                 </div>
               </div>

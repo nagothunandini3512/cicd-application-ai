@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
   Box,
+  History,
   Loader2,
   MessageSquare,
   Ship,
@@ -12,88 +13,44 @@ import {
 } from 'lucide-react';
 import { Layout } from '../../components/Layout';
 import { SafeMarkdown } from '../../components/ai/SafeMarkdown';
-import { aiService } from '../../services/aiService';
 import { useAI } from '../../context/AIContext';
-import { AIAnalysisRecord, AIContextOptions } from '../../types/ai';
 
 export const AIBuildTroubleshootingPage: React.FC = () => {
   const navigate = useNavigate();
-  const { setPageContext } = useAI();
+  const {
+    setPageContext,
+    contextOptions: options,
+    refreshContextOptions,
+    buildTroubleshootState,
+    updateBuildTroubleshootState,
+    runBuildTroubleshooting,
+    refreshBuildHistory,
+    restoreBuildHistoryItem,
+  } = useAI();
 
-  const [options, setOptions] = useState<AIContextOptions | null>(null);
-  const [targetType, setTargetType] = useState<'build' | 'nexus' | 'harbor' | 'argocd'>('build');
-  const [pipelineId, setPipelineId] = useState('');
-  const [branch, setBranch] = useState('main');
-  const [buildNumber, setBuildNumber] = useState<string>('');
-  const [stageName, setStageName] = useState('');
-  const [argoAppId, setArgoAppId] = useState('');
-  const [question, setQuestion] = useState('');
-
-  const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [analysis, setAnalysis] = useState<AIAnalysisRecord | null>(null);
+  const {
+    targetType,
+    pipelineId,
+    branch,
+    buildNumber,
+    stageName,
+    argoAppId,
+    question,
+    running,
+    error,
+    analysis,
+    history,
+    historyLoading,
+  } = buildTroubleshootState;
 
   useEffect(() => {
-    aiService
-      .getContextOptions()
-      .then((res) => {
-        setOptions(res);
-        if (res.pipelines.length > 0) {
-          const p = res.pipelines[0];
-          setPipelineId(p.id);
-          setBranch(p.branches[0] || 'main');
-          if (p.builds.length > 0) setBuildNumber(String(p.builds[0].build_number));
-        }
-        if (res.argocd_applications.length > 0) {
-          setArgoAppId(res.argocd_applications[0].id);
-        }
-      })
-      .catch(() => {});
-  }, []);
+    if (!options) {
+      refreshContextOptions();
+    }
+    refreshBuildHistory();
+  }, [options, refreshContextOptions, refreshBuildHistory]);
 
   const selectedPipeline = options?.pipelines.find((p) => p.id === pipelineId);
-
-  const handleAnalyze = async () => {
-    setRunning(true);
-    setError(null);
-    try {
-      let res: { analysis: AIAnalysisRecord };
-      if (targetType === 'build') {
-        if (!pipelineId) throw new Error('Select a pipeline to analyze.');
-        res = await aiService.analyzeBuild(pipelineId, {
-          branch: branch || undefined,
-          build_number: buildNumber ? Number(buildNumber) : undefined,
-          stage_name: stageName.trim() || undefined,
-          question: question.trim() || undefined,
-        });
-      } else if (targetType === 'nexus') {
-        res = await aiService.analyzeNexus({
-          pipeline_id: pipelineId || undefined,
-          branch: branch || 'main',
-          build_number: buildNumber ? Number(buildNumber) : undefined,
-          question: question.trim() || undefined,
-        });
-      } else if (targetType === 'harbor') {
-        res = await aiService.analyzeHarbor({
-          pipeline_id: pipelineId || undefined,
-          branch: branch || 'main',
-          build_number: buildNumber ? Number(buildNumber) : undefined,
-          question: question.trim() || undefined,
-        });
-      } else {
-        if (!argoAppId) throw new Error('Select an ArgoCD application.');
-        res = await aiService.analyzeArgoCd({
-          application_id: argoAppId,
-          question: question.trim() || undefined,
-        });
-      }
-      setAnalysis(res.analysis);
-    } catch (err: any) {
-      setError(err?.message || 'Troubleshooting analysis failed.');
-    } finally {
-      setRunning(false);
-    }
-  };
 
   const handleContinueInChat = () => {
     setPageContext({
@@ -129,7 +86,6 @@ export const AIBuildTroubleshootingPage: React.FC = () => {
           </p>
         </div>
 
-        {/* Selector Panel */}
         <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-4 space-y-4 text-xs">
           <div className="flex flex-wrap gap-2">
             {[
@@ -143,7 +99,7 @@ export const AIBuildTroubleshootingPage: React.FC = () => {
                 <button
                   key={t.key}
                   type="button"
-                  onClick={() => setTargetType(t.key as any)}
+                  onClick={() => updateBuildTroubleshootState({ targetType: t.key as any })}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium cursor-pointer ${
                     targetType === t.key
                       ? 'border-[#00ADE4] bg-[#00ADE4]/15 text-[#38C6F4]'
@@ -164,7 +120,7 @@ export const AIBuildTroubleshootingPage: React.FC = () => {
               </label>
               <select
                 value={argoAppId}
-                onChange={(e) => setArgoAppId(e.target.value)}
+                onChange={(e) => updateBuildTroubleshootState({ argoAppId: e.target.value })}
                 className="w-full md:w-1/2 px-3 py-2 rounded-md bg-[#151A26] border border-[#252D40] text-white"
               >
                 <option value="">Select ArgoCD application...</option>
@@ -183,11 +139,15 @@ export const AIBuildTroubleshootingPage: React.FC = () => {
                   value={pipelineId}
                   onChange={(e) => {
                     const p = options?.pipelines.find((x) => x.id === e.target.value);
-                    setPipelineId(e.target.value);
-                    if (p) {
-                      setBranch(p.branches[0] || 'main');
-                      setBuildNumber(p.builds[0] ? String(p.builds[0].build_number) : '');
-                    }
+                    updateBuildTroubleshootState({
+                      pipelineId: e.target.value,
+                      ...(p
+                        ? {
+                            branch: p.branches[0] || 'main',
+                            buildNumber: p.builds[0] ? String(p.builds[0].build_number) : '',
+                          }
+                        : {}),
+                    });
                   }}
                   className="w-full px-3 py-2 rounded-md bg-[#151A26] border border-[#252D40] text-white"
                 >
@@ -204,7 +164,7 @@ export const AIBuildTroubleshootingPage: React.FC = () => {
                 <input
                   type="text"
                   value={branch}
-                  onChange={(e) => setBranch(e.target.value)}
+                  onChange={(e) => updateBuildTroubleshootState({ branch: e.target.value })}
                   className="w-full px-3 py-2 rounded-md bg-[#151A26] border border-[#252D40] text-white font-mono"
                 />
               </div>
@@ -214,7 +174,7 @@ export const AIBuildTroubleshootingPage: React.FC = () => {
                 </label>
                 <select
                   value={buildNumber}
-                  onChange={(e) => setBuildNumber(e.target.value)}
+                  onChange={(e) => updateBuildTroubleshootState({ buildNumber: e.target.value })}
                   className="w-full px-3 py-2 rounded-md bg-[#151A26] border border-[#252D40] text-white"
                 >
                   <option value="">Latest</option>
@@ -232,7 +192,7 @@ export const AIBuildTroubleshootingPage: React.FC = () => {
                 <input
                   type="text"
                   value={stageName}
-                  onChange={(e) => setStageName(e.target.value)}
+                  onChange={(e) => updateBuildTroubleshootState({ stageName: e.target.value })}
                   placeholder="e.g. Build, Security"
                   className="w-full px-3 py-2 rounded-md bg-[#151A26] border border-[#252D40] text-white"
                 />
@@ -244,21 +204,57 @@ export const AIBuildTroubleshootingPage: React.FC = () => {
             <input
               type="text"
               value={question}
-              onChange={(e) => setQuestion(e.target.value)}
+              onChange={(e) => updateBuildTroubleshootState({ question: e.target.value })}
               placeholder="Optional specific question (e.g. Why did Maven return 401 on Nexus deploy?)"
               className="flex-1 min-w-[240px] px-3 py-2 rounded-md bg-[#0B0E15] border border-[#252D40] text-white"
             />
             <button
               type="button"
               disabled={running}
-              onClick={handleAnalyze}
+              onClick={runBuildTroubleshooting}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0278D5] hover:bg-[#008CEB] disabled:opacity-50 text-white font-semibold cursor-pointer"
             >
               {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-              <span>Analyze with AI</span>
+              <span>{running ? 'Analyzing...' : 'Analyze with AI'}</span>
             </button>
           </div>
         </div>
+
+        {(history.length > 0 || historyLoading) && (
+          <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-3.5 space-y-2 text-xs">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#8C96AA]">
+              <span className="flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5 text-[#38C6F4]" />
+                Previous Troubleshooting Q&amp;A ({history.length})
+              </span>
+              {historyLoading && <Loader2 className="w-3 h-3 animate-spin text-[#00ADE4]" />}
+            </div>
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {history.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => restoreBuildHistoryItem(item)}
+                  className={`shrink-0 max-w-[280px] text-left rounded-lg border px-3 py-2 cursor-pointer ${
+                    analysis?.id === item.id
+                      ? 'border-[#00ADE4] bg-[#00ADE4]/10'
+                      : 'border-[#222B3F] bg-[#141926] hover:border-[#00ADE4]/50'
+                  }`}
+                >
+                  <div className="font-semibold text-white truncate uppercase text-[11px]">
+                    {item.analysis_type} · {item.target_ref || `#${item.build_number || 'latest'}`}
+                  </div>
+                  <div className="text-[11px] text-[#9BA5BA] truncate mt-0.5">
+                    {item.result?.question || item.summary}
+                  </div>
+                  <div className="text-[10px] text-[#6E7A94] mt-1">
+                    {new Date(item.created_at).toLocaleString()}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {error && (
           <div className="p-3 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs text-rose-200 flex items-center gap-2">
@@ -275,7 +271,7 @@ export const AIBuildTroubleshootingPage: React.FC = () => {
                   AI Diagnosis · {analysis.analysis_type.toUpperCase()}
                 </div>
                 <div className="text-[11px] text-[#8C96AA]">
-                  Model: {analysis.model_name} · Tokens: {analysis.total_tokens} ({analysis.usage_source})
+                  Tokens: {analysis.total_tokens} ({analysis.usage_source})
                 </div>
               </div>
               <button
@@ -287,6 +283,13 @@ export const AIBuildTroubleshootingPage: React.FC = () => {
                 <span>Continue in AI Chat</span>
               </button>
             </div>
+
+            {analysis.result?.question && (
+              <div className="rounded-lg border border-[#1E273B] bg-[#0B0E15] px-3 py-2 text-xs text-[#C8D0E0]">
+                <span className="font-semibold text-[#38C6F4] mr-1.5">Question:</span>
+                {analysis.result.question}
+              </div>
+            )}
 
             <SafeMarkdown content={analysis.result?.markdown || analysis.summary} />
 

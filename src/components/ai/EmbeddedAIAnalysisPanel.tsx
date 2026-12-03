@@ -67,8 +67,7 @@ export const EmbeddedAIAnalysisPanel: React.FC<EmbeddedAIAnalysisPanelProps> = (
             <div className="text-xs font-bold text-white">{title}</div>
             {analysis && (
               <div className="text-[10px] text-[#8C96AA] font-mono">
-                {analysis.model_name} · {analysis.total_tokens} tok ({analysis.usage_source}) ·{' '}
-                {analysis.latency_ms}ms
+                {analysis.total_tokens} tok ({analysis.usage_source}) · {analysis.latency_ms}ms
               </div>
             )}
           </div>
@@ -100,7 +99,7 @@ export const EmbeddedAIAnalysisPanel: React.FC<EmbeddedAIAnalysisPanelProps> = (
       {loading && (
         <div className="py-6 flex items-center justify-center gap-2 text-xs text-[#9BA5BA]">
           <Loader2 className="w-4 h-4 animate-spin text-[#00ADE4]" />
-          <span>Gathering live evidence and analyzing with Qwen...</span>
+          <span>Gathering live evidence and analyzing with AI Copilot...</span>
         </div>
       )}
 

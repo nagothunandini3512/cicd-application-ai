@@ -277,7 +277,7 @@ async def stream_chat_turn(
         db.commit()
 
     yield _sse({"type": "sources", "sources_used": sources_used})
-    yield _sse({"type": "progress", "source": "qwen", "message": "Analyzing with Qwen"})
+    yield _sse({"type": "progress", "source": "ai", "message": "Analyzing with AI Copilot"})
 
     final_content = ""
     final_status = "completed"

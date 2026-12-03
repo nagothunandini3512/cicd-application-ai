@@ -1,12 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import {
   AlertTriangle,
   Check,
   Code2,
-  FileCode2,
   FolderGit2,
   GitBranch,
   GitPullRequest,
+  History,
   Loader2,
   RefreshCw,
   Send,
@@ -17,7 +17,7 @@ import { SafeMarkdown } from '../../components/ai/SafeMarkdown';
 import { DiffPatchViewer } from '../../components/ai/DiffPatchViewer';
 import { aiService } from '../../services/aiService';
 import { useApp } from '../../context/AppContext';
-import { AICodePatchProposal, AIContextOptions } from '../../types/ai';
+import { useAI } from '../../context/AIContext';
 
 const QUICK_TASKS: Array<{ label: string; taskType: string; prompt: string }> = [
   {
@@ -64,78 +64,55 @@ const QUICK_TASKS: Array<{ label: string; taskType: string; prompt: string }> = 
 
 export const AICodingAssistantPage: React.FC = () => {
   const { addToast } = useApp();
-  const [options, setOptions] = useState<AIContextOptions | null>(null);
-  const [selectedRepoUrl, setSelectedRepoUrl] = useState('');
-  const [githubConnId, setGithubConnId] = useState<string | null>(null);
-  const [branch, setBranch] = useState('main');
-  const [commitSha, setCommitSha] = useState('');
+  const {
+    contextOptions: options,
+    refreshContextOptions,
+    codingState,
+    updateCodingState,
+    loadCodingRepoTreeAndCommits,
+    askCodingAssistant,
+    proposeCodingPatch,
+    refreshCodingHistory,
+    restoreCodingHistoryItem,
+  } = useAI();
 
-  const [treeLoading, setTreeLoading] = useState(false);
-  const [files, setFiles] = useState<string[]>([]);
-  const [commits, setCommits] = useState<Array<{ sha: string; short_sha: string; message: string }>>([]);
-  const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
-  const [inspectedFile, setInspectedFile] = useState<{ path: string; content: string } | null>(null);
-
-  const [instruction, setInstruction] = useState('');
-  const [running, setRunning] = useState(false);
-  const [proposing, setProposing] = useState(false);
-  const [answer, setAnswer] = useState<string | null>(null);
-  const [proposal, setProposal] = useState<AICodePatchProposal | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    aiService
-      .getContextOptions()
-      .then((res) => {
-        setOptions(res);
-        if (res.repositories.length > 0) {
-          const first = res.repositories[0];
-          const url = first.html_url || first.clone_url || '';
-          setSelectedRepoUrl(url);
-          setGithubConnId(first.github_connection_id || null);
-          setBranch(first.default_branch || 'main');
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  const loadRepoTreeAndCommits = async (repoUrl: string, refBranch: string, connId: string | null) => {
-    if (!repoUrl) return;
-    setTreeLoading(true);
-    setError(null);
-    try {
-      const [treeRes, commitRes] = await Promise.all([
-        aiService.getGitTree({
-          repository_url: repoUrl,
-          ref: refBranch || 'main',
-          github_connection_id: connId,
-        }),
-        aiService.getGitCommits({
-          repository_url: repoUrl,
-          branch: refBranch || 'main',
-          github_connection_id: connId,
-        }),
-      ]);
-      setFiles((treeRes.tree || []).filter((t) => t.type === 'blob').map((t) => t.path));
-      setCommits(commitRes.commits || []);
-    } catch (err: any) {
-      setFiles([]);
-      setError(err?.message || 'Unable to load repository tree.');
-    } finally {
-      setTreeLoading(false);
-    }
-  };
+  const {
+    selectedRepoUrl,
+    githubConnId,
+    branch,
+    commitSha,
+    treeLoading,
+    files,
+    commits,
+    selectedFiles,
+    inspectedFile,
+    instruction,
+    running,
+    proposing,
+    answer,
+    proposal,
+    error,
+    history,
+    historyLoading,
+  } = codingState;
 
   useEffect(() => {
-    if (selectedRepoUrl) {
-      loadRepoTreeAndCommits(selectedRepoUrl, branch, githubConnId);
+    if (!options) {
+      refreshContextOptions();
     }
-  }, [selectedRepoUrl, branch, githubConnId]);
+    refreshCodingHistory();
+  }, [options, refreshContextOptions, refreshCodingHistory]);
+
+  useEffect(() => {
+    if (selectedRepoUrl && files.length === 0 && !treeLoading) {
+      loadCodingRepoTreeAndCommits(selectedRepoUrl, branch, githubConnId);
+    }
+  }, [selectedRepoUrl, branch, githubConnId, files.length, treeLoading, loadCodingRepoTreeAndCommits]);
 
   const toggleFileSelection = async (fp: string) => {
     const exists = selectedFiles.includes(fp);
     const next = exists ? selectedFiles.filter((x) => x !== fp) : [...selectedFiles, fp].slice(0, 6);
-    setSelectedFiles(next);
+    updateCodingState({ selectedFiles: next });
     if (!exists && selectedRepoUrl) {
       try {
         const res = await aiService.getGitFile({
@@ -144,69 +121,10 @@ export const AICodingAssistantPage: React.FC = () => {
           ref: commitSha || branch || 'main',
           github_connection_id: githubConnId,
         });
-        setInspectedFile({ path: res.path, content: res.content });
+        updateCodingState({ inspectedFile: { path: res.path, content: res.content } });
       } catch {
         // ignore preview fetch error
       }
-    }
-  };
-
-  const handleAskAssistant = async (overridePrompt?: string, taskType = 'general_coding') => {
-    const q = (overridePrompt ?? instruction).trim();
-    if (!q) return;
-    setRunning(true);
-    setError(null);
-    try {
-      const res = await aiService.generateCode({
-        prompt: q,
-        task_type: taskType,
-        context_refs: {
-          repository_url: selectedRepoUrl || undefined,
-          github_connection_id: githubConnId,
-          branch: branch || 'main',
-          commit_id: commitSha || undefined,
-          selected_files: selectedFiles,
-          include_git: Boolean(selectedRepoUrl),
-        },
-      });
-      setAnswer(res.content);
-    } catch (err: any) {
-      setError(err?.message || 'Code assistant request failed.');
-    } finally {
-      setRunning(false);
-    }
-  };
-
-  const handleProposePatch = async () => {
-    if (!selectedRepoUrl) {
-      setError('Select a GitHub repository first.');
-      return;
-    }
-    if (selectedFiles.length === 0) {
-      setError('Select at least one repository file in the left explorer before proposing a patch.');
-      return;
-    }
-    if (!instruction.trim()) {
-      setError('Describe the code change or fix you want to propose.');
-      return;
-    }
-    setProposing(true);
-    setError(null);
-    setProposal(null);
-    try {
-      const res = await aiService.proposeCodePatch({
-        repository_url: selectedRepoUrl,
-        branch: branch || 'main',
-        commit_id: commitSha || undefined,
-        github_connection_id: githubConnId,
-        selected_files: selectedFiles,
-        instruction: instruction.trim(),
-      });
-      setProposal(res);
-    } catch (err: any) {
-      setError(err?.message || 'Unable to generate code patch.');
-    } finally {
-      setProposing(false);
     }
   };
 
@@ -227,7 +145,6 @@ export const AICodingAssistantPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Repository & Branch Toolbar */}
         <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-4 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
           <div className="md:col-span-2">
             <label className="block text-[11px] font-semibold text-[#8C96AA] mb-1">
@@ -238,11 +155,20 @@ export const AICodingAssistantPage: React.FC = () => {
               onChange={(e) => {
                 const url = e.target.value;
                 const match = options?.repositories.find((r) => (r.html_url || r.clone_url) === url);
-                setSelectedRepoUrl(url);
-                setGithubConnId(match?.github_connection_id || null);
-                setBranch(match?.default_branch || 'main');
-                setSelectedFiles([]);
-                setCommitSha('');
+                const nextConn = match?.github_connection_id || null;
+                const nextBranch = match?.default_branch || 'main';
+                updateCodingState({
+                  selectedRepoUrl: url,
+                  githubConnId: nextConn,
+                  branch: nextBranch,
+                  selectedFiles: [],
+                  commitSha: '',
+                  files: [],
+                  inspectedFile: null,
+                });
+                if (url) {
+                  loadCodingRepoTreeAndCommits(url, nextBranch, nextConn);
+                }
               }}
               className="w-full px-3 py-2 rounded-md bg-[#151A26] border border-[#252D40] text-white"
             >
@@ -264,12 +190,12 @@ export const AICodingAssistantPage: React.FC = () => {
               <input
                 type="text"
                 value={branch}
-                onChange={(e) => setBranch(e.target.value)}
+                onChange={(e) => updateCodingState({ branch: e.target.value })}
                 className="w-full px-3 py-2 rounded-md bg-[#151A26] border border-[#252D40] text-white font-mono"
               />
               <button
                 type="button"
-                onClick={() => loadRepoTreeAndCommits(selectedRepoUrl, branch, githubConnId)}
+                onClick={() => loadCodingRepoTreeAndCommits(selectedRepoUrl, branch, githubConnId)}
                 className="px-2.5 rounded-md border border-[#252D40] bg-[#161D2B] text-[#8C96AA] hover:text-white cursor-pointer"
                 title="Refresh files"
               >
@@ -284,7 +210,7 @@ export const AICodingAssistantPage: React.FC = () => {
             </label>
             <select
               value={commitSha}
-              onChange={(e) => setCommitSha(e.target.value)}
+              onChange={(e) => updateCodingState({ commitSha: e.target.value })}
               className="w-full px-3 py-2 rounded-md bg-[#151A26] border border-[#252D40] text-white font-mono"
             >
               <option value="">Branch HEAD</option>
@@ -297,9 +223,7 @@ export const AICodingAssistantPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Main Split Workspace */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* Left: File Explorer */}
           <div className="lg:col-span-4 rounded-xl border border-[#1E2536] bg-[#10141E] flex flex-col max-h-[640px]">
             <div className="px-4 py-3 border-b border-[#1E2536] flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-bold text-white">
@@ -309,7 +233,7 @@ export const AICodingAssistantPage: React.FC = () => {
               {selectedFiles.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setSelectedFiles([])}
+                  onClick={() => updateCodingState({ selectedFiles: [] })}
                   className="text-[11px] text-[#8C96AA] hover:text-white cursor-pointer"
                 >
                   Clear
@@ -361,9 +285,7 @@ export const AICodingAssistantPage: React.FC = () => {
             )}
           </div>
 
-          {/* Right: Prompt, Quick Actions, Output & Diff Viewer */}
           <div className="lg:col-span-8 space-y-4">
-            {/* Quick Task Chips */}
             <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-3">
               <div className="text-[11px] font-semibold text-[#8C96AA] mb-2">
                 Quick DevOps & Code Actions
@@ -374,8 +296,8 @@ export const AICodingAssistantPage: React.FC = () => {
                     key={qt.label}
                     type="button"
                     onClick={() => {
-                      setInstruction(qt.prompt);
-                      handleAskAssistant(qt.prompt, qt.taskType);
+                      updateCodingState({ instruction: qt.prompt });
+                      askCodingAssistant(qt.prompt, qt.taskType);
                     }}
                     className="px-2.5 py-1 rounded-md border border-[#252D40] bg-[#151B28] hover:border-[#00ADE4]/50 hover:text-white text-[11px] text-[#C8D0E0] cursor-pointer"
                   >
@@ -385,13 +307,12 @@ export const AICodingAssistantPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Instruction Box */}
             <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-4 space-y-3">
               <textarea
                 rows={4}
                 value={instruction}
-                onChange={(e) => setInstruction(e.target.value)}
-                placeholder="Ask Qwen to explain code, upgrade Java 11→21, generate Dockerfile/K8s/Terraform, or describe a concrete code patch to review and open as a Pull Request..."
+                onChange={(e) => updateCodingState({ instruction: e.target.value })}
+                placeholder="Ask AI Copilot to explain code, upgrade Java 11→21, generate Dockerfile/K8s/Terraform, or describe a concrete code patch to review and open as a Pull Request..."
                 className="w-full rounded-lg border border-[#252D40] bg-[#0B0E15] p-3 text-xs text-white placeholder-[#6E7A94] focus:outline-none focus:border-[#00ADE4]"
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -407,7 +328,7 @@ export const AICodingAssistantPage: React.FC = () => {
                   <button
                     type="button"
                     disabled={running || proposing || !instruction.trim()}
-                    onClick={() => handleAskAssistant()}
+                    onClick={() => askCodingAssistant()}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#0278D5] hover:bg-[#008CEB] disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
                   >
                     {running ? (
@@ -420,7 +341,7 @@ export const AICodingAssistantPage: React.FC = () => {
                   <button
                     type="button"
                     disabled={proposing || running || !selectedRepoUrl || selectedFiles.length === 0 || !instruction.trim()}
-                    onClick={handleProposePatch}
+                    onClick={proposeCodingPatch}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 text-emerald-200 text-xs font-semibold cursor-pointer"
                   >
                     {proposing ? (
@@ -434,6 +355,36 @@ export const AICodingAssistantPage: React.FC = () => {
               </div>
             </div>
 
+            {(history.length > 0 || historyLoading) && (
+              <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-3.5 space-y-2 text-xs">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-[#8C96AA]">
+                  <span className="flex items-center gap-1.5">
+                    <History className="w-3.5 h-3.5 text-[#38C6F4]" />
+                    Previous Coding Q&amp;A History ({history.length})
+                  </span>
+                  {historyLoading && <Loader2 className="w-3 h-3 animate-spin text-[#00ADE4]" />}
+                </div>
+                <div className="flex gap-2 overflow-x-auto pb-1">
+                  {history.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => restoreCodingHistoryItem(item)}
+                      className="shrink-0 max-w-[260px] text-left rounded-lg border border-[#222B3F] bg-[#141926] hover:border-[#00ADE4]/50 px-3 py-2 cursor-pointer"
+                    >
+                      <div className="font-semibold text-white truncate">
+                        {item.result?.question || item.summary}
+                      </div>
+                      <div className="text-[10px] text-[#6E7A94] mt-1">
+                        {item.analysis_type === 'code_patch' ? 'Patch' : 'Q&A'} ·{' '}
+                        {new Date(item.created_at).toLocaleString()}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {error && (
               <div className="p-3 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs text-rose-200 flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
@@ -441,12 +392,11 @@ export const AICodingAssistantPage: React.FC = () => {
               </div>
             )}
 
-            {/* Diff Patch Viewer */}
             {proposal && (
               <DiffPatchViewer
                 proposal={proposal}
                 githubConnectionId={githubConnId}
-                onDiscard={() => setProposal(null)}
+                onDiscard={() => updateCodingState({ proposal: null })}
                 onPullRequestCreated={(res) => {
                   addToast({
                     type: 'success',
@@ -457,7 +407,6 @@ export const AICodingAssistantPage: React.FC = () => {
               />
             )}
 
-            {/* AI Markdown Answer */}
             {answer && (
               <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-5 space-y-3">
                 <div className="flex items-center gap-2 text-xs font-bold text-white border-b border-[#1E2536] pb-2">

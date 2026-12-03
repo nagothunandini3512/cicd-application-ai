@@ -142,7 +142,7 @@ class VLLMClient:
                     "latency_ms": latency_ms,
                     "queue_depth": self._active_queue_depth,
                     "max_concurrent_requests": settings.AI_MAX_CONCURRENT_REQUESTS,
-                    "detail": f"vLLM authentication error (HTTP {resp.status_code}).",
+                    "detail": f"AI engine authentication error (HTTP {resp.status_code}).",
                 }
             elif resp.status_code >= 400:
                 result = {
@@ -155,7 +155,7 @@ class VLLMClient:
                     "latency_ms": latency_ms,
                     "queue_depth": self._active_queue_depth,
                     "max_concurrent_requests": settings.AI_MAX_CONCURRENT_REQUESTS,
-                    "detail": f"vLLM /models check returned HTTP {resp.status_code}.",
+                    "detail": f"AI engine health check returned HTTP {resp.status_code}.",
                 }
             else:
                 data = resp.json()
@@ -177,9 +177,9 @@ class VLLMClient:
                     "queue_depth": self._active_queue_depth,
                     "max_concurrent_requests": settings.AI_MAX_CONCURRENT_REQUESTS,
                     "detail": (
-                        f"Connected to vLLM serving {active_model}."
+                        "AI Copilot engine is connected and ready."
                         if served
-                        else "vLLM responded with no active models."
+                        else "AI engine responded with no active models."
                     ),
                 }
         except Exception as exc:
@@ -194,7 +194,7 @@ class VLLMClient:
                 "latency_ms": latency_ms,
                 "queue_depth": self._active_queue_depth,
                 "max_concurrent_requests": settings.AI_MAX_CONCURRENT_REQUESTS,
-                "detail": f"Unable to reach vLLM server: {type(exc).__name__}",
+                "detail": f"Unable to reach AI engine: {type(exc).__name__}",
             }
 
         self._health_cache = result
@@ -217,7 +217,7 @@ class VLLMClient:
         if not base_url:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="AI_BASE_URL is not configured. Configure your vLLM endpoint first.",
+                detail="AI_BASE_URL is not configured. Configure your AI inference endpoint first.",
             )
 
         req_id = request_id or f"aireq_{uuid.uuid4().hex[:12]}"
@@ -269,12 +269,12 @@ class VLLMClient:
                             if resp.status_code in (401, 403):
                                 raise HTTPException(
                                     status_code=status.HTTP_502_BAD_GATEWAY,
-                                    detail="vLLM authentication failed.",
+                                    detail="AI engine authentication failed.",
                                 )
                             if resp.status_code >= 400:
                                 raise HTTPException(
                                     status_code=status.HTTP_502_BAD_GATEWAY,
-                                    detail=f"vLLM inference error (HTTP {resp.status_code}): {resp.text[:300]}",
+                                    detail=f"AI inference error (HTTP {resp.status_code}): {resp.text[:300]}",
                                 )
 
                             body = resp.json()
@@ -306,7 +306,7 @@ class VLLMClient:
                             last_exc = exc
                             raise HTTPException(
                                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-                                detail="Request Timed Out waiting for vLLM response.",
+                                detail="Request Timed Out waiting for AI response.",
                             ) from exc
                         except httpx.RequestError as exc:
                             last_exc = exc
@@ -346,7 +346,7 @@ class VLLMClient:
                 "type": "error",
                 "code": "ai_unconfigured",
                 "status": "AI Temporarily Unavailable",
-                "detail": "AI_BASE_URL is not configured. Configure your vLLM endpoint in backend environment variables.",
+                "detail": "AI_BASE_URL is not configured. Configure your AI inference endpoint in backend environment variables.",
             }
             return
 
@@ -393,9 +393,9 @@ class VLLMClient:
                                 err_body = (await resp.aread()).decode("utf-8", errors="replace")
                                 yield {
                                     "type": "error",
-                                    "code": f"vllm_http_{resp.status_code}",
+                                    "code": f"ai_http_{resp.status_code}",
                                     "status": "AI Temporarily Unavailable",
-                                    "detail": f"vLLM error (HTTP {resp.status_code}): {err_body[:250]}",
+                                    "detail": f"AI inference error (HTTP {resp.status_code}): {err_body[:250]}",
                                 }
                                 return
 
@@ -465,7 +465,7 @@ class VLLMClient:
                 "type": "error",
                 "code": "timeout",
                 "status": "Request Timed Out",
-                "detail": "Request Timed Out while waiting for Qwen response from vLLM.",
+                "detail": "Request Timed Out while waiting for AI response.",
                 "latency_ms": int((time.monotonic() - t0) * 1000),
             }
         except httpx.RequestError as exc:
@@ -473,7 +473,7 @@ class VLLMClient:
                 "type": "error",
                 "code": "connection_error",
                 "status": "AI Temporarily Unavailable",
-                "detail": f"Unable to connect to vLLM server: {type(exc).__name__}",
+                "detail": f"Unable to connect to AI engine: {type(exc).__name__}",
                 "latency_ms": int((time.monotonic() - t0) * 1000),
             }
         finally:

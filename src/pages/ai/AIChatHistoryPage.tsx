@@ -9,7 +9,15 @@ import { AIAnalysisRecord } from '../../types/ai';
 
 export const AIChatHistoryPage: React.FC = () => {
   const navigate = useNavigate();
-  const { conversations, refreshConversations, setActiveConversationId } = useAI();
+  const {
+    conversations,
+    refreshConversations,
+    setActiveConversationId,
+    restorePipelineHistoryItem,
+    restoreCodingHistoryItem,
+    restoreBuildHistoryItem,
+    restoreSecurityHistoryItem,
+  } = useAI();
 
   const [tab, setTab] = useState<'conversations' | 'analyses'>('conversations');
   const [search, setSearch] = useState('');
@@ -27,6 +35,26 @@ export const AIChatHistoryPage: React.FC = () => {
       .catch(() => {});
   }, []);
 
+  const openAnalysisInWorkspace = (a: AIAnalysisRecord) => {
+    if (a.analysis_type === 'pipeline_generation') {
+      restorePipelineHistoryItem(a);
+      navigate('/ai/pipeline-builder');
+      return;
+    }
+    if (a.analysis_type === 'coding_assistant' || a.analysis_type === 'code_patch') {
+      restoreCodingHistoryItem(a);
+      navigate('/ai/coding-assistant');
+      return;
+    }
+    if (a.analysis_type === 'trivy' || a.analysis_type === 'sonarqube') {
+      restoreSecurityHistoryItem(a);
+      navigate('/ai/security-analysis');
+      return;
+    }
+    restoreBuildHistoryItem(a);
+    navigate('/ai/build-troubleshooting');
+  };
+
   return (
     <Layout
       breadcrumbs={[{ label: 'AI Copilot', to: '/ai/chat' }, { label: 'Chat & Analysis History' }]}
@@ -39,7 +67,7 @@ export const AIChatHistoryPage: React.FC = () => {
               AI Conversations & Analysis History
             </h1>
             <p className="text-xs text-[#8C96AA] mt-0.5">
-              Resume past AI Copilot threads or review stored build, SonarQube, Trivy, Nexus, Harbor, and ArgoCD analyses.
+              Resume past AI Copilot threads or review stored pipeline, coding, build, SonarQube, Trivy, Nexus, Harbor, and ArgoCD analyses.
             </p>
           </div>
         </div>
@@ -158,7 +186,9 @@ export const AIChatHistoryPage: React.FC = () => {
                         {new Date(a.created_at).toLocaleString()}
                       </span>
                     </div>
-                    <div className="text-[11px] text-[#9BA5BA] mt-1 line-clamp-2">{a.summary}</div>
+                    <div className="text-[11px] text-[#9BA5BA] mt-1 line-clamp-2">
+                      {a.result?.question || a.summary}
+                    </div>
                   </button>
                 ))
               )}
@@ -167,15 +197,30 @@ export const AIChatHistoryPage: React.FC = () => {
             <div className="lg:col-span-7">
               {selectedAnalysis ? (
                 <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-5 space-y-3">
-                  <div className="flex items-center justify-between border-b border-[#1E2536] pb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2536] pb-2">
                     <span className="text-sm font-bold text-white flex items-center gap-2">
                       <Sparkles className="w-4 h-4 text-[#38C6F4]" />
                       {selectedAnalysis.analysis_type.toUpperCase()} Analysis
                     </span>
-                    <span className="text-[11px] font-mono text-[#8C96AA]">
-                      {selectedAnalysis.total_tokens} tok ({selectedAnalysis.usage_source})
-                    </span>
+                    <div className="flex items-center gap-3">
+                      <span className="text-[11px] font-mono text-[#8C96AA]">
+                        {selectedAnalysis.total_tokens} tok ({selectedAnalysis.usage_source})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openAnalysisInWorkspace(selectedAnalysis)}
+                        className="px-2.5 py-1 rounded bg-[#0278D5] hover:bg-[#008CEB] text-[11px] font-semibold text-white cursor-pointer"
+                      >
+                        Open in Tab
+                      </button>
+                    </div>
                   </div>
+                  {selectedAnalysis.result?.question && (
+                    <div className="rounded-lg border border-[#1E273B] bg-[#0B0E15] px-3 py-2 text-xs text-[#C8D0E0]">
+                      <span className="font-semibold text-[#38C6F4] mr-1.5">Question:</span>
+                      {selectedAnalysis.result.question}
+                    </div>
+                  )}
                   <SafeMarkdown
                     content={selectedAnalysis.result?.markdown || selectedAnalysis.summary}
                   />

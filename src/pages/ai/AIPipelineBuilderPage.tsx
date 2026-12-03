@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -6,6 +6,7 @@ import {
   ArrowUp,
   CheckCircle2,
   GitBranch,
+  History,
   Layers,
   Loader2,
   Plus,
@@ -15,16 +16,16 @@ import {
   Wand2,
 } from 'lucide-react';
 import { Layout } from '../../components/Layout';
-import { aiService } from '../../services/aiService';
 import { useApp } from '../../context/AppContext';
+import { useAI } from '../../context/AIContext';
 import {
-  AIContextOptions,
   AIPipelineGeneratedConfig,
   AIPipelineStageDraft,
 } from '../../types/ai';
 import {
   createEmptyStage,
   createStepFromCatalog,
+  STAGE_METADATA,
   STEP_CATALOG,
 } from '../../data/stepCatalog';
 import { DEFAULT_PIPELINE_SETTINGS } from '../../data/mockData';
@@ -39,6 +40,27 @@ import {
   StepType,
 } from '../../types/cicd';
 import { createId, slugifyIdentifier } from '../../utils/formatters';
+
+function normalizeFrontendStageType(rawType?: string, stageName?: string): StageType {
+  if (rawType && rawType in STAGE_METADATA) {
+    return rawType as StageType;
+  }
+  const key = `${rawType || ''} ${stageName || ''}`.toLowerCase();
+  if (key.includes('source') || key.includes('checkout') || key.includes('git')) return 'SourceControl';
+  if (key.includes('security') || key.includes('sonar') || key.includes('trivy') || key.includes('quality')) {
+    return 'Security';
+  }
+  if (key.includes('nexus') || key.includes('artifact')) return 'ArtifactManagement';
+  if (key.includes('docker') || key.includes('container') || key.includes('image')) return 'Containerization';
+  if (key.includes('deploy') || key.includes('argo') || key.includes('helm') || key.includes('k8s')) {
+    return 'Deployment';
+  }
+  if (key.includes('approv')) return 'Approval';
+  if (key.includes('terraform') || key.includes('infra')) return 'InfrastructureProvisioning';
+  if (key.includes('ansible')) return 'ConfigurationManagement';
+  if (key.includes('build') || key.includes('test') || key.includes('ci')) return 'Build';
+  return 'Custom';
+}
 
 function mapDraftToPipeline(
   draft: AIPipelineGeneratedConfig,
@@ -73,8 +95,8 @@ function mapDraftToPipeline(
       : 'Maven';
 
   const stages: PipelineStage[] = (draft.stages || []).map((st) => {
-    const validType = (st.type as StageType) || 'Custom';
-    const stage = createEmptyStage(validType, st.name);
+    const validType = normalizeFrontendStageType(st.type, st.name);
+    const stage = createEmptyStage(validType, st.name || 'Stage');
     stage.steps = (st.steps || []).map((stepDraft) => {
       const catEntry = STEP_CATALOG.find((c) => c.type === (stepDraft.type as StepType));
       const baseStep = createStepFromCatalog(
@@ -99,7 +121,12 @@ function mapDraftToPipeline(
       language: lang,
       buildTool: tool,
       runtimeVersion: draft.runtime_version || (lang === 'Java' ? '21' : lang === 'Python' ? '3.12' : '20'),
-      buildCommand: lang === 'Java' ? 'mvn -B clean package -DskipTests' : lang === 'Python' ? 'pip install -r requirements.txt' : 'npm run build',
+      buildCommand:
+        lang === 'Java'
+          ? 'mvn -B clean package -DskipTests'
+          : lang === 'Python'
+          ? 'pip install -r requirements.txt'
+          : 'npm run build',
       testCommand: lang === 'Java' ? 'mvn -B test' : lang === 'Python' ? 'pytest' : 'npm test',
       workingDirectory: '.',
       deploymentEnvironment: b === 'main' ? 'Production' : 'Dev',
@@ -119,7 +146,12 @@ function mapDraftToPipeline(
       },
       artifactPublishing: {
         enabled: false,
-        method: lang === 'Java' ? 'MavenDeployNexus' : lang === 'Python' ? 'PythonPublishNexus' : 'NpmPublishNexus',
+        method:
+          lang === 'Java'
+            ? 'MavenDeployNexus'
+            : lang === 'Python'
+            ? 'PythonPublishNexus'
+            : 'NpmPublishNexus',
         connectorRef: 'nexus_releases',
         repositoryName: 'maven-releases',
         artifactId: draft.identifier || 'service',
@@ -207,76 +239,41 @@ function mapDraftToPipeline(
 export const AIPipelineBuilderPage: React.FC = () => {
   const navigate = useNavigate();
   const { activeProject, githubConnections, saveAndProvisionPipelineAsync, addToast } = useApp();
+  const {
+    contextOptions: options,
+    refreshContextOptions,
+    pipelineBuilderState,
+    updatePipelineBuilderState,
+    generatePipelineDraft,
+    refinePipelineDraft,
+    refreshPipelineHistory,
+    restorePipelineHistoryItem,
+  } = useAI();
 
-  const [options, setOptions] = useState<AIContextOptions | null>(null);
-  const [prompt, setPrompt] = useState(
-    'Create a multibranch CI/CD pipeline for Java Maven with SonarQube scan, Quality Gate, Nexus artifact publishing, Trivy filesystem scan, Docker build & push to Harbor, and ArgoCD sync for dev and main branches.'
-  );
-  const [refinePrompt, setRefinePrompt] = useState('');
-  const [repositoryUrl, setRepositoryUrl] = useState('');
-  const [githubConnId, setGithubConnId] = useState<string | null>(null);
-  const [branch, setBranch] = useState('main');
-
-  const [generating, setGenerating] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState<AIPipelineGeneratedConfig | null>(null);
-  const [previewBranch, setPreviewBranch] = useState('main');
+  const {
+    prompt,
+    refinePrompt,
+    repositoryUrl,
+    githubConnId,
+    branch,
+    generating,
+    saving,
+    error,
+    draft,
+    previewBranch,
+    history,
+    historyLoading,
+  } = pipelineBuilderState;
 
   useEffect(() => {
-    aiService
-      .getContextOptions()
-      .then((res) => {
-        setOptions(res);
-        if (res.repositories.length > 0) {
-          const r = res.repositories[0];
-          setRepositoryUrl(r.html_url || r.clone_url || '');
-          setGithubConnId(r.github_connection_id || githubConnections[0]?.id || null);
-          setBranch(r.default_branch || 'main');
-        }
-      })
-      .catch(() => {});
-  }, [githubConnections]);
-
-  const handleGenerate = async () => {
-    if (!prompt.trim()) return;
-    setGenerating(true);
-    setError(null);
-    try {
-      const res = await aiService.generatePipeline({
-        prompt: prompt.trim(),
-        repository_url: repositoryUrl || undefined,
-        github_connection_id: githubConnId,
-        branch: branch || 'main',
-      });
-      setDraft(res);
-      setPreviewBranch(res.branches?.[0] || branch || 'main');
-    } catch (err: any) {
-      setError(err?.message || 'Unable to generate pipeline configuration.');
-    } finally {
-      setGenerating(false);
+    if (!options) {
+      refreshContextOptions();
     }
-  };
+    refreshPipelineHistory();
+  }, [options, refreshContextOptions, refreshPipelineHistory]);
 
-  const handleRefine = async () => {
-    if (!draft || !refinePrompt.trim()) return;
-    setGenerating(true);
-    setError(null);
-    try {
-      const res = await aiService.refinePipeline({
-        prompt: refinePrompt.trim(),
-        current_config: draft,
-        repository_url: repositoryUrl || draft.repository_url || undefined,
-        github_connection_id: githubConnId || draft.github_connection_id,
-        branch: branch || 'main',
-      });
-      setDraft(res);
-      setRefinePrompt('');
-    } catch (err: any) {
-      setError(err?.message || 'Unable to refine pipeline.');
-    } finally {
-      setGenerating(false);
-    }
+  const setDraft = (next: AIPipelineGeneratedConfig | null) => {
+    updatePipelineBuilderState({ draft: next });
   };
 
   const liveJenkinsfile = useMemo(() => {
@@ -284,14 +281,18 @@ export const AIPipelineBuilderPage: React.FC = () => {
     if (draft.jenkinsfile_previews && draft.jenkinsfile_previews[previewBranch]) {
       return draft.jenkinsfile_previews[previewBranch];
     }
-    const mapped = mapDraftToPipeline(
-      draft,
-      activeProject.orgId,
-      activeProject.id,
-      'AI Copilot',
-      githubConnId
-    );
-    return generateExecutableJenkinsfile(mapped, previewBranch || 'main');
+    try {
+      const mapped = mapDraftToPipeline(
+        draft,
+        activeProject.orgId,
+        activeProject.id,
+        'AI Copilot',
+        githubConnId
+      );
+      return generateExecutableJenkinsfile(mapped, previewBranch || 'main');
+    } catch (err: any) {
+      return `// Jenkinsfile preview fallback: ${err?.message || 'Unable to render preview.'}`;
+    }
   }, [draft, previewBranch, activeProject.orgId, activeProject.id, githubConnId]);
 
   const moveStage = (idx: number, dir: -1 | 1) => {
@@ -327,11 +328,12 @@ export const AIPipelineBuilderPage: React.FC = () => {
     if (!draft) return;
     const effectiveRepo = (repositoryUrl || draft.repository_url || '').trim();
     if (!effectiveRepo) {
-      setError('Select or enter a GitHub repository URL before creating the pipeline.');
+      updatePipelineBuilderState({
+        error: 'Select or enter a GitHub repository URL before creating the pipeline.',
+      });
       return;
     }
-    setSaving(true);
-    setError(null);
+    updatePipelineBuilderState({ saving: true, error: null });
     try {
       const pipeline = mapDraftToPipeline(
         { ...draft, repository_url: effectiveRepo },
@@ -348,9 +350,9 @@ export const AIPipelineBuilderPage: React.FC = () => {
       });
       navigate(`/studio/${res.updatedPipeline.id}`);
     } catch (err: any) {
-      setError(err?.message || 'Failed creating pipeline.');
+      updatePipelineBuilderState({ error: err?.message || 'Failed creating pipeline.' });
     } finally {
-      setSaving(false);
+      updatePipelineBuilderState({ saving: false });
     }
   };
 
@@ -374,7 +376,6 @@ export const AIPipelineBuilderPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Prompt Input Card */}
         <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-4 space-y-3 text-xs">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="md:col-span-2">
@@ -386,9 +387,11 @@ export const AIPipelineBuilderPage: React.FC = () => {
                 onChange={(e) => {
                   const val = e.target.value;
                   const match = options?.repositories.find((r) => (r.html_url || r.clone_url) === val);
-                  setRepositoryUrl(val);
-                  setGithubConnId(match?.github_connection_id || githubConnId);
-                  if (match?.default_branch) setBranch(match.default_branch);
+                  updatePipelineBuilderState({
+                    repositoryUrl: val,
+                    githubConnId: match?.github_connection_id || githubConnId,
+                    branch: match?.default_branch || branch,
+                  });
                 }}
                 className="w-full px-3 py-2 rounded-md bg-[#151A26] border border-[#252D40] text-white"
               >
@@ -410,7 +413,7 @@ export const AIPipelineBuilderPage: React.FC = () => {
               <input
                 type="text"
                 value={branch}
-                onChange={(e) => setBranch(e.target.value)}
+                onChange={(e) => updatePipelineBuilderState({ branch: e.target.value })}
                 className="w-full px-3 py-2 rounded-md bg-[#151A26] border border-[#252D40] text-white font-mono"
               />
             </div>
@@ -423,7 +426,7 @@ export const AIPipelineBuilderPage: React.FC = () => {
             <textarea
               rows={3}
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
+              onChange={(e) => updatePipelineBuilderState({ prompt: e.target.value })}
               className="w-full rounded-lg border border-[#252D40] bg-[#0B0E15] p-3 text-xs text-white focus:outline-none focus:border-[#00ADE4]"
               placeholder="e.g. Create a Python FastAPI pipeline with pytest, SonarQube scan, Trivy FS & image scan, Docker push to Harbor, and ArgoCD sync..."
             />
@@ -440,7 +443,7 @@ export const AIPipelineBuilderPage: React.FC = () => {
                 <button
                   key={preset}
                   type="button"
-                  onClick={() => setPrompt(`Create a CI/CD pipeline for ${preset}`)}
+                  onClick={() => updatePipelineBuilderState({ prompt: `Create a CI/CD pipeline for ${preset}` })}
                   className="px-2 py-1 rounded border border-[#252D40] bg-[#151B28] hover:border-[#00ADE4]/50 text-[11px] text-[#B8C2D6] cursor-pointer"
                 >
                   {preset}
@@ -451,14 +454,46 @@ export const AIPipelineBuilderPage: React.FC = () => {
             <button
               type="button"
               disabled={generating || !prompt.trim()}
-              onClick={handleGenerate}
+              onClick={generatePipelineDraft}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0278D5] hover:bg-[#008CEB] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
             >
               {generating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-              <span>Generate Pipeline Draft</span>
+              <span>{generating ? 'Generating Pipeline Draft...' : 'Generate Pipeline Draft'}</span>
             </button>
           </div>
         </div>
+
+        {(history.length > 0 || historyLoading) && (
+          <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-3.5 space-y-2 text-xs">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#8C96AA]">
+              <span className="flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5 text-[#38C6F4]" />
+                Previous Pipeline Questions &amp; Drafts ({history.length})
+              </span>
+              {historyLoading && <Loader2 className="w-3 h-3 animate-spin text-[#00ADE4]" />}
+            </div>
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {history.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => restorePipelineHistoryItem(item)}
+                  className="shrink-0 max-w-[300px] text-left rounded-lg border border-[#222B3F] bg-[#141926] hover:border-[#00ADE4]/50 px-3 py-2 cursor-pointer"
+                >
+                  <div className="font-semibold text-white truncate">
+                    {item.target_ref || 'Pipeline Draft'}
+                  </div>
+                  <div className="text-[11px] text-[#9BA5BA] truncate mt-0.5">
+                    {item.result?.question || item.summary}
+                  </div>
+                  <div className="text-[10px] text-[#6E7A94] mt-1">
+                    {new Date(item.created_at).toLocaleString()}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {error && (
           <div className="p-3 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs text-rose-200 flex items-center gap-2">
@@ -467,10 +502,8 @@ export const AIPipelineBuilderPage: React.FC = () => {
           </div>
         )}
 
-        {/* Editable Visual Preview + Jenkinsfile Preview */}
         {draft && (
           <div className="space-y-4">
-            {/* Summary Strip */}
             <div className="rounded-xl border border-[#222B3F] bg-[#111623] p-4 grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
               <div>
                 <div className="text-[10px] text-[#8C96AA] uppercase">Pipeline Name</div>
@@ -528,6 +561,12 @@ export const AIPipelineBuilderPage: React.FC = () => {
               </div>
             </div>
 
+            {draft.explanation && (
+              <div className="p-3 rounded-lg border border-[#1E2536] bg-[#10141E] text-xs text-[#C8D0E0]">
+                {draft.explanation}
+              </div>
+            )}
+
             {draft.missing_inputs && draft.missing_inputs.length > 0 && (
               <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-200">
                 <span className="font-semibold">Inputs to confirm: </span>
@@ -535,19 +574,18 @@ export const AIPipelineBuilderPage: React.FC = () => {
               </div>
             )}
 
-            {/* Refine Bar */}
             <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-3 flex flex-wrap items-center gap-2 text-xs">
               <input
                 type="text"
                 value={refinePrompt}
-                onChange={(e) => setRefinePrompt(e.target.value)}
+                onChange={(e) => updatePipelineBuilderState({ refinePrompt: e.target.value })}
                 placeholder="Refine this draft (e.g. 'Add Trivy image scan stage after Docker build and enable SonarQube Quality Gate')"
                 className="flex-1 min-w-[240px] px-3 py-2 rounded-md bg-[#0B0E15] border border-[#252D40] text-white"
               />
               <button
                 type="button"
                 disabled={generating || !refinePrompt.trim()}
-                onClick={handleRefine}
+                onClick={refinePipelineDraft}
                 className="px-3.5 py-2 rounded-md border border-[#00ADE4]/40 bg-[#00ADE4]/15 hover:bg-[#00ADE4]/25 text-[#38C6F4] font-semibold cursor-pointer disabled:opacity-40"
               >
                 Refine with AI
@@ -555,7 +593,6 @@ export const AIPipelineBuilderPage: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* Editable Stages */}
               <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="text-xs font-bold text-white flex items-center gap-2">
@@ -644,7 +681,6 @@ export const AIPipelineBuilderPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Jenkinsfile Preview */}
               <div className="rounded-xl border border-[#1E2536] bg-[#10141E] p-4 flex flex-col">
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <div className="text-xs font-bold text-white flex items-center gap-2">
@@ -653,7 +689,7 @@ export const AIPipelineBuilderPage: React.FC = () => {
                   </div>
                   <select
                     value={previewBranch}
-                    onChange={(e) => setPreviewBranch(e.target.value)}
+                    onChange={(e) => updatePipelineBuilderState({ previewBranch: e.target.value })}
                     className="px-2 py-1 rounded bg-[#151A26] border border-[#252D40] text-[11px] text-white font-mono"
                   >
                     {(draft.branches || ['main']).map((b) => (
@@ -669,7 +705,6 @@ export const AIPipelineBuilderPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Approve & Create Bar */}
             <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 text-xs text-emerald-100">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />

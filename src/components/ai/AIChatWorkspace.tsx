@@ -142,32 +142,40 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
     setActiveConversationId,
     conversations,
     refreshConversations,
+    chatState,
+    setChatPrompt,
+    setChatMode,
+    setChatAttachments,
+    setChatErrorBanner,
+    setChatEditingMessageId,
+    sendChatMessage,
+    stopChatStream,
+    startNewChat,
   } = useAI();
 
-  const [messages, setMessages] = useState<AIMessageItem[]>([]);
-  const [loadingMessages, setLoadingMessages] = useState(false);
+  const {
+    messages,
+    loadingMessages,
+    prompt,
+    mode,
+    attachments,
+    streaming,
+    streamStatus,
+    streamProgress,
+    streamDraft,
+    errorBanner,
+    editingMessageId,
+  } = chatState;
+
   const [searchQuery, setSearchQuery] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
-
-  const [prompt, setPrompt] = useState('');
-  const [mode, setMode] = useState(initialMode);
-  const [attachments, setAttachments] = useState<AIAttachment[]>([]);
   const [contextModalOpen, setContextModalOpen] = useState(false);
 
-  const [streaming, setStreaming] = useState(false);
-  const [streamStatus, setStreamStatus] = useState<string | null>(null);
-  const [streamProgress, setStreamProgress] = useState<string[]>([]);
-  const [streamDraft, setStreamDraft] = useState('');
-  const [streamSources, setStreamSources] = useState<AISourceUsed[]>([]);
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
-
-  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
   const [sidebarOpen, setSidebarOpen] = useState(!compact);
 
-  const activeCancelRef = useRef<(() => void) | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -175,46 +183,23 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
     scrollRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, streamDraft, streamStatus]);
 
-  // Load conversation messages when activeConversationId changes
   useEffect(() => {
-    if (!activeConversationId) {
-      setMessages([]);
-      return;
+    if (initialMode && initialMode !== 'general' && mode === 'general' && messages.length === 0) {
+      setChatMode(initialMode);
     }
-    let cancelled = false;
-    setLoadingMessages(true);
-    aiService
-      .getConversation(activeConversationId)
-      .then((res) => {
-        if (!cancelled) {
-          setMessages(res.conversation.messages || []);
-          if (res.conversation.context_refs && Object.keys(res.conversation.context_refs).length > 0) {
-            setPageContext(res.conversation.context_refs);
-          }
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setMessages([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingMessages(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeConversationId, setPageContext]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialMode]);
 
-  // Consume quick prompt / autoSend passed via openCopilotDrawer
   useEffect(() => {
     if (!drawerSeed) return;
-    if (drawerSeed.mode) setMode(drawerSeed.mode);
+    if (drawerSeed.mode) setChatMode(drawerSeed.mode);
     if (drawerSeed.prompt) {
-      setPrompt(drawerSeed.prompt);
+      setChatPrompt(drawerSeed.prompt);
       if (drawerSeed.autoSend) {
         const text = drawerSeed.prompt;
         consumeDrawerSeed();
         window.setTimeout(() => {
-          handleSend(text);
+          sendChatMessage(text);
         }, 40);
         return;
       }
@@ -285,149 +270,28 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
 
   const handleFileUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    setErrorBanner(null);
+    setChatErrorBanner(null);
     for (const file of Array.from(files)) {
       try {
         const uploaded = await aiService.uploadFile(file);
-        setAttachments((prev) => [...prev, uploaded]);
+        setChatAttachments((prev) => [...prev, uploaded]);
       } catch (err: any) {
-        setErrorBanner(err?.message || `Failed uploading ${file.name}`);
+        setChatErrorBanner(err?.message || `Failed uploading ${file.name}`);
       }
     }
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleSend = (overridePrompt?: string, regenerateMsgId?: string) => {
-    const text = (overridePrompt ?? prompt).trim();
-    if (!text && !regenerateMsgId) return;
-    if (streaming) return;
-
-    setErrorBanner(null);
-    setStreaming(true);
-    setStreamStatus('Resolving Platform Context');
-    setStreamProgress([]);
-    setStreamDraft('');
-    setStreamSources([]);
-
-    const optimisticUserMsg: AIMessageItem | null = !regenerateMsgId
-      ? {
-          id: `tmp_${Date.now()}`,
-          conversation_id: activeConversationId || 'pending',
-          role: 'user',
-          content: text,
-          context_refs: pageContext,
-          sources_used: [],
-          attachments: attachments.map((a) => ({ filename: a.filename, size: a.size })),
-          prompt_tokens: 0,
-          completion_tokens: 0,
-          total_tokens: 0,
-          usage_source: 'estimated',
-          latency_ms: 0,
-          status: 'completed',
-          created_at: new Date().toISOString(),
-        }
-      : null;
-
-    if (optimisticUserMsg) {
-      setMessages((prev) => [...prev, optimisticUserMsg]);
-    }
-    if (!overridePrompt) setPrompt('');
-
-    const currentAttachments = attachments;
-    setAttachments([]);
-    const editTarget = editingMessageId || undefined;
-    setEditingMessageId(null);
-
-    let resolvedConvId = activeConversationId;
-    let accumulated = '';
-
-    const handle = aiService.streamChat(
-      {
-        prompt: text || 'Regenerate response',
-        conversation_id: activeConversationId,
-        mode,
-        context_refs: pageContext,
-        attachments: currentAttachments,
-        regenerate_from_message_id: regenerateMsgId,
-        edit_message_id: editTarget,
-      },
-      (evt) => {
-        if (evt.type === 'meta') {
-          resolvedConvId = evt.conversation.id;
-          if (!activeConversationId) {
-            setActiveConversationId(evt.conversation.id);
-          }
-        } else if (evt.type === 'status') {
-          setStreamStatus(evt.status);
-        } else if (evt.type === 'progress') {
-          setStreamProgress((prev) => [...prev.slice(-4), evt.message]);
-        } else if (evt.type === 'sources') {
-          setStreamSources(evt.sources_used || []);
-        } else if (evt.type === 'delta') {
-          accumulated += evt.content || '';
-          setStreamDraft(accumulated);
-        } else if (evt.type === 'done' || evt.type === 'cancelled') {
-          setStreaming(false);
-          setStreamStatus(evt.type === 'cancelled' ? 'Request Cancelled' : null);
-          setStreamDraft('');
-          activeCancelRef.current = null;
-
-          const assistantMsg: AIMessageItem = {
-            id: evt.message_id || `asst_${Date.now()}`,
-            conversation_id: evt.conversation_id || resolvedConvId || '',
-            role: 'assistant',
-            content: evt.content || accumulated,
-            context_refs: pageContext,
-            sources_used: evt.type === 'done' ? evt.sources_used || streamSources : streamSources,
-            attachments: [],
-            model_name: evt.type === 'done' ? evt.model : health?.active_model || undefined,
-            prompt_tokens: evt.type === 'done' ? evt.prompt_tokens : 0,
-            completion_tokens: evt.type === 'done' ? evt.completion_tokens : 0,
-            total_tokens: evt.type === 'done' ? evt.total_tokens : 0,
-            usage_source: evt.type === 'done' ? evt.usage_source : 'estimated',
-            latency_ms: evt.type === 'done' ? evt.latency_ms : 0,
-            status: evt.type === 'cancelled' ? 'cancelled' : 'completed',
-            created_at: new Date().toISOString(),
-          };
-
-          setMessages((prev) => [...prev, assistantMsg]);
-          refreshConversations();
-          if (evt.type === 'done') {
-            window.setTimeout(() => setStreamStatus(null), 1500);
-          }
-        } else if (evt.type === 'error') {
-          setStreaming(false);
-          setStreamStatus(evt.status || 'AI Temporarily Unavailable');
-          setStreamDraft('');
-          activeCancelRef.current = null;
-          setErrorBanner(evt.detail || 'AI inference failed.');
-        }
-      },
-      (err) => {
-        setStreaming(false);
-        setStreamStatus('AI Temporarily Unavailable');
-        setStreamDraft('');
-        activeCancelRef.current = null;
-        setErrorBanner(err.message || 'Streaming connection interrupted.');
-      }
-    );
-
-    activeCancelRef.current = handle.cancel;
+    sendChatMessage(overridePrompt, regenerateMsgId);
   };
 
   const handleStop = () => {
-    activeCancelRef.current?.();
-    activeCancelRef.current = null;
-    setStreaming(false);
-    setStreamStatus('Request Cancelled');
+    stopChatStream();
   };
 
   const handleNewChat = () => {
-    setActiveConversationId(null);
-    setMessages([]);
-    setErrorBanner(null);
-    setStreamDraft('');
-    setStreamStatus(null);
+    startNewChat();
   };
 
   const handleRenameSubmit = async (convId: string) => {
@@ -453,7 +317,6 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
 
   return (
     <div className="flex h-full min-h-0 bg-[#0B0D12] text-[#E6E9F0]">
-      {/* Conversations Sidebar */}
       {sidebarOpen && (
         <aside
           className={`${
@@ -557,9 +420,7 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
         </aside>
       )}
 
-      {/* Main Chat Pane */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
-        {/* Compact Sub-bar */}
         <div className="px-4 py-2 border-b border-[#1C2130] bg-[#0E1118] flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2">
             <button
@@ -572,7 +433,7 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
 
             <select
               value={mode}
-              onChange={(e) => setMode(e.target.value)}
+              onChange={(e) => setChatMode(e.target.value)}
               className="px-2 py-1 rounded border border-[#242C3F] bg-[#141925] text-[#D8DFEC] text-[11px]"
             >
               <option value="general">General DevOps Copilot</option>
@@ -597,12 +458,12 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
                   health?.available ? 'bg-emerald-400' : 'bg-amber-400'
                 }`}
               />
-              <span>{health?.available ? `AI Ready (${health.active_model})` : health?.status || 'Checking AI...'}</span>
+              <span>{health?.available ? 'AI Ready' : health?.status || 'Checking AI...'}</span>
             </span>
             <button
               type="button"
               onClick={() => refreshHealth(true)}
-              title="Refresh vLLM health status"
+              title="Refresh AI engine health status"
               className="p-1 rounded hover:bg-[#1B2232] text-[#8C96AA] hover:text-white cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -610,7 +471,6 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
           </div>
         </div>
 
-        {/* Message Stream or Welcome Screen */}
         <div className="flex-1 overflow-y-auto px-4 py-5 space-y-5">
           {loadingMessages ? (
             <div className="flex items-center justify-center py-16 gap-2 text-xs text-[#8C96AA]">
@@ -627,11 +487,8 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
                   How can I help you build today?
                 </h1>
                 <p className="text-xs text-[#8C96AA] max-w-xl mx-auto">
-                  Context-aware DevOps & Coding Copilot connected directly to your self-hosted{' '}
-                  <span className="font-mono text-[#C8D0E0]">
-                    {health?.active_model || health?.configured_model || 'Qwen2.5-Coder-7B-Instruct'}
-                  </span>{' '}
-                  model, GitHub repositories, Jenkins logs, SonarQube, Trivy, Nexus, Harbor, and ArgoCD.
+                  Context-aware DevOps &amp; Coding Copilot connected directly to your GitHub
+                  repositories, Jenkins logs, SonarQube, Trivy, Nexus, Harbor, and ArgoCD.
                 </p>
               </div>
 
@@ -649,8 +506,8 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
                         navigate(item.route);
                         return;
                       }
-                      setMode(item.mode);
-                      setPrompt(item.prompt);
+                      setChatMode(item.mode);
+                      setChatPrompt(item.prompt);
                       if (item.openContext) {
                         setContextModalOpen(true);
                       }
@@ -685,7 +542,7 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
                     >
                       <div className="flex items-center justify-between gap-3 mb-1.5 text-[10px] text-[#8C96AA]">
                         <span className="font-semibold uppercase tracking-wider">
-                          {isUser ? 'You' : msg.model_name || 'AI Copilot'}
+                          {isUser ? 'You' : 'AI Copilot'}
                         </span>
                         <span>{new Date(msg.created_at).toLocaleTimeString()}</span>
                       </div>
@@ -710,7 +567,6 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
                         </div>
                       )}
 
-                      {/* Assistant Footer: Copy, Regenerate, Tokens, Collapsible Sources */}
                       {!isUser && (
                         <div className="mt-3 pt-2 border-t border-[#1D2436] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8C96AA]">
                           <div className="flex items-center gap-2">
@@ -773,8 +629,8 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
                             type="button"
                             disabled={streaming}
                             onClick={() => {
-                              setEditingMessageId(msg.id);
-                              setPrompt(msg.content);
+                              setChatEditingMessageId(msg.id);
+                              setChatPrompt(msg.content);
                             }}
                             className="inline-flex items-center gap-1 text-[10px] text-[#8C96AA] hover:text-white cursor-pointer"
                           >
@@ -809,7 +665,6 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
                 );
               })}
 
-              {/* Active Streaming Bubble */}
               {streaming && (
                 <div className="rounded-xl px-4 py-3 bg-[#111520] border border-[#00ADE4]/40 space-y-2">
                   <div className="flex items-center justify-between text-[11px]">
@@ -832,7 +687,6 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
           )}
         </div>
 
-        {/* Status / Error Banner */}
         {errorBanner && (
           <div className="mx-4 mb-2 px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-500/10 flex items-center justify-between gap-2 text-xs text-rose-200">
             <div className="flex items-center gap-2">
@@ -841,7 +695,7 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => setErrorBanner(null)}
+              onClick={() => setChatErrorBanner(null)}
               className="p-1 text-rose-300 hover:text-white cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
@@ -849,9 +703,7 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
           </div>
         )}
 
-        {/* Composer */}
         <div className="p-3 border-t border-[#1C2130] bg-[#0E1118] space-y-2">
-          {/* Context Chips + Attachment Chips */}
           {(contextChips.length > 0 || attachments.length > 0 || editingMessageId) && (
             <div className="flex flex-wrap items-center gap-1.5">
               {editingMessageId && (
@@ -860,8 +712,8 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setEditingMessageId(null);
-                      setPrompt('');
+                      setChatEditingMessageId(null);
+                      setChatPrompt('');
                     }}
                     className="hover:text-white cursor-pointer"
                   >
@@ -893,7 +745,7 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
                   <span>{att.filename}</span>
                   <button
                     type="button"
-                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    onClick={() => setChatAttachments((prev) => prev.filter((_, i) => i !== idx))}
                     className="hover:text-white cursor-pointer"
                   >
                     <X className="w-3 h-3" />
@@ -907,14 +759,14 @@ export const AIChatWorkspace: React.FC<AIChatWorkspaceProps> = ({
             <textarea
               rows={compact ? 2 : 3}
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
+              onChange={(e) => setChatPrompt(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   handleSend();
                 }
               }}
-              placeholder="Ask AI Copilot about your code, Jenkins build logs, SonarQube, Trivy CVEs, Nexus, Harbor, ArgoCD, or pipelines..."
+              placeholder="Ask AI Copilot about your code, Jenkins build logs, SonarQube, Trivy CVEs, Nexus, Harbor, or pipelines..."
               className="w-full bg-transparent text-xs text-white placeholder-[#6E7A94] resize-none focus:outline-none px-1.5 py-1"
             />
             <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#1D2435]">

@@ -94,7 +94,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggleCollapse })
     },
     ai: {
       title: 'AI Copilot',
-      subtitle: 'Qwen DevOps & Code Assistant',
+      subtitle: 'AI DevOps & Code Assistant',
     },
   }[activeModule];
 

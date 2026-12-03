@@ -21,7 +21,7 @@ export const AICopilotDrawer: React.FC = () => {
             <div className="text-xs font-bold text-white truncate">AI Copilot</div>
             <div className="text-[10px] text-[#8C96AA] truncate">
               {health?.available
-                ? `Connected · ${health.active_model}`
+                ? 'AI Ready'
                 : health?.status || 'Checking AI service...'}
             </div>
           </div>
